@@ -113,6 +113,7 @@ rstto_scroll_event (GtkWidget *widget,
 static gboolean
 rstto_button_press_event (GtkWidget *widget,
                           GdkEventButton *event);
+
 static gboolean
 rstto_button_release_event (GtkWidget *widget,
                             GdkEventButton *event);
@@ -121,6 +122,10 @@ rstto_motion_notify_event (GtkWidget *widget,
                            GdkEventMotion *event);
 static gboolean
 rstto_popup_menu (GtkWidget *widget);
+
+static gboolean
+rstto_key_press_event (GtkWidget *widget,
+                       GdkEventKey *event);
 
 
 static gboolean
@@ -371,7 +376,13 @@ rstto_image_viewer_init (RsttoImageViewer *viewer)
 
     gtk_widget_set_events (GTK_WIDGET (viewer),
                            GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_BUTTON1_MOTION_MASK
-                               | GDK_ENTER_NOTIFY_MASK | GDK_POINTER_MOTION_MASK | GDK_SCROLL_MASK);
+                               | GDK_ENTER_NOTIFY_MASK | GDK_POINTER_MOTION_MASK | GDK_SCROLL_MASK | GDK_KEY_PRESS_MASK);
+
+
+    gtk_widget_set_can_focus (GTK_WIDGET (viewer), TRUE);
+
+    g_signal_connect (viewer, "scroll-event", G_CALLBACK (rstto_scroll_event), NULL);
+    g_signal_connect (viewer, "key-press-event", G_CALLBACK (rstto_key_press_event), NULL);
 
     gtk_drag_dest_set (GTK_WIDGET (viewer), GTK_DEST_DEFAULT_ALL, NULL, 0,
                        GDK_ACTION_COPY | GDK_ACTION_LINK | GDK_ACTION_MOVE | GDK_ACTION_PRIVATE);
@@ -430,6 +441,7 @@ rstto_image_viewer_class_init (RsttoImageViewerClass *klass)
     widget_class->button_release_event = rstto_button_release_event;
     widget_class->motion_notify_event = rstto_motion_notify_event;
     widget_class->popup_menu = rstto_popup_menu;
+    widget_class->key_press_event = rstto_key_press_event;
 
     g_signal_new ("size-ready",
                   G_TYPE_FROM_CLASS (object_class),
@@ -511,6 +523,13 @@ rstto_image_viewer_realize (GtkWidget *widget)
                   &(viewer->priv->enable_smoothing), NULL);
     g_object_get (viewer->priv->settings, "invert-zoom-direction",
                   &(viewer->priv->invert_zoom_direction), NULL);
+
+/* NEW: Global Keyboard Intercept - Hook directly to the TopLevel Window */
+    GtkWidget *toplevel = gtk_widget_get_toplevel (widget);
+    if (gtk_widget_is_toplevel (toplevel))
+    {
+        g_signal_connect_swapped (toplevel, "key-press-event", G_CALLBACK (rstto_key_press_event), widget);
+    }
 }
 
 /**
@@ -682,11 +701,13 @@ set_scale (RsttoImageViewer *viewer,
         {
             /* for small images fitting scale to 1:1 size */
             scale = RSTTO_SCALE_REAL_SIZE;
+            auto_scale = RSTTO_SCALE_NONE; /* CRITICAL: Must be NONE to allow panning */
         }
         else
         {
             /* for large images exceeding window size, limit-to-view */
-            scale = RSTTO_SCALE_LIMIT_TO_VIEW;
+            scale = RSTTO_SCALE_REAL_SIZE;
+            auto_scale = RSTTO_SCALE_NONE; /* CRITICAL: Must be NONE to allow panning */
         }
     }
 
@@ -1354,6 +1375,9 @@ rstto_image_viewer_set_file (RsttoImageViewer *viewer,
             viewer->priv->file = file;
             rstto_image_viewer_load_image (viewer, viewer->priv->file,
                                            auto_scale != RSTTO_SCALE_NONE ? auto_scale : scale);
+
+            /* NEW: Force the canvas to listen to the keyboard */
+            gtk_widget_grab_focus (widget); 
         }
     }
     else
@@ -1895,6 +1919,7 @@ rstto_scroll_event (GtkWidget *widget,
     gdouble scale = viewer->priv->scale;
     gdouble tmp_x, tmp_y;
 
+    /* 1. Hold CTRL to Zoom */
     if (event->state & (GDK_CONTROL_MASK))
     {
         if (NULL != viewer->priv->file)
@@ -1917,7 +1942,6 @@ rstto_scroll_event (GtkWidget *widget,
                                                   : viewer->priv->scale / RSTTO_SCALE_FACTOR;
                     break;
                 case GDK_SCROLL_SMOOTH:
-                    /* TODO */
                     break;
             }
 
@@ -1929,6 +1953,48 @@ rstto_scroll_event (GtkWidget *widget,
         }
         return TRUE;
     }
+
+    /* 2. Normal Scroll = Pan Image */
+    if (viewer->priv->file != NULL)
+    {
+        gdouble v_val = gtk_adjustment_get_value (viewer->priv->vadjustment);
+        gdouble h_val = gtk_adjustment_get_value (viewer->priv->hadjustment);
+        gdouble step = 50.0; /* Scroll speed in pixels */
+
+        switch (event->direction)
+        {
+            case GDK_SCROLL_UP:
+                v_val -= step;
+                break;
+            case GDK_SCROLL_DOWN:
+                v_val += step;
+                break;
+            case GDK_SCROLL_LEFT:
+                h_val -= step;
+                break;
+            case GDK_SCROLL_RIGHT:
+                h_val += step;
+                break;
+            case GDK_SCROLL_SMOOTH:
+                {
+                    gdouble delta_x = 0.0, delta_y = 0.0;
+                    gdk_event_get_scroll_deltas ((GdkEvent*)event, &delta_x, &delta_y);
+                    h_val += (delta_x * step);
+                    v_val += (delta_y * step);
+                }
+                break;
+        }
+
+        /* Prevent hitting Ristretto's internal initialization state */
+        if (h_val == -1.0) h_val = -1.001;
+        if (v_val == -1.0) v_val = -1.001;
+
+        set_adjustments (viewer, h_val, v_val);
+        gdk_window_invalidate_rect (gtk_widget_get_window (widget), NULL, FALSE);
+
+        return TRUE; /* Consume the event */
+    }
+
     return FALSE;
 }
 
@@ -2014,6 +2080,7 @@ rstto_button_press_event (GtkWidget *widget,
                           GdkEventButton *event)
 {
     RsttoImageViewer *viewer = RSTTO_IMAGE_VIEWER (widget);
+    gtk_widget_grab_focus (widget);
 
     if (event->button == 1 && event->type == GDK_BUTTON_PRESS)
     {
@@ -2389,4 +2456,42 @@ cb_rstto_image_viewer_file_changed (RsttoFile *r_file,
 {
     rstto_image_viewer_load_image (viewer, r_file, viewer->priv->auto_scale);
     g_signal_emit_by_name (viewer, "status-changed");
+}
+
+static gboolean
+rstto_key_press_event (GtkWidget *widget,
+                       GdkEventKey *event)
+{
+    RsttoImageViewer *viewer = RSTTO_IMAGE_VIEWER (widget);
+
+/* Only intercept the Spacebar */
+    if (event->keyval == GDK_KEY_space || event->keyval == GDK_KEY_KP_Space)
+    {
+        if (viewer->priv->file != NULL)
+        {
+            gdouble v_val = gtk_adjustment_get_value (viewer->priv->vadjustment);
+            gdouble h_val = gtk_adjustment_get_value (viewer->priv->hadjustment);
+
+            gdouble step = gtk_adjustment_get_page_size (viewer->priv->vadjustment) / 2.0;
+
+            if (event->state & GDK_SHIFT_MASK)
+            {
+                v_val -= step; /* Shift + Space = Scroll Up */
+            }
+            else
+            {
+                v_val += step; /* Space = Scroll Down */
+            }
+
+            if (h_val == -1.0) h_val = -1.001;
+            if (v_val == -1.0) v_val = -1.001;
+
+            set_adjustments (viewer, h_val, v_val);
+            gdk_window_invalidate_rect (gtk_widget_get_window (GTK_WIDGET (viewer)), NULL, FALSE);
+
+            return TRUE; /* We handled it. Stop GTK from changing the picture! */
+        }
+    }
+
+    return FALSE; /* Not a spacebar press, let GTK handle it normally */
 }
