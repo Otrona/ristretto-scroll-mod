@@ -574,10 +574,23 @@ rstto_image_viewer_size_allocate (GtkWidget *widget,
         gdk_window_move_resize (gtk_widget_get_window (widget), allocation->x, allocation->y,
                                 allocation->width, allocation->height);
 
-        if (viewer->priv->auto_scale != RSTTO_SCALE_NONE)
-            set_scale (viewer, viewer->priv->auto_scale);
+        if (viewer->priv->image_width != 0)
+        {
+            /* keep the same place in the image, also when the zoom follows the
+             * window size; GtkAdjustment keeps the values within the image */
+            gdouble old_scale = viewer->priv->scale;
+            gdouble h_val = gtk_adjustment_get_value (viewer->priv->hadjustment);
+            gdouble v_val = gtk_adjustment_get_value (viewer->priv->vadjustment);
 
-        set_adjustments (viewer, -1, -1);
+            if (viewer->priv->auto_scale != RSTTO_SCALE_NONE)
+                set_scale (viewer, viewer->priv->auto_scale);
+
+            set_adjustments (viewer,
+                             h_val * viewer->priv->scale / old_scale,
+                             v_val * viewer->priv->scale / old_scale);
+        }
+        else
+            set_adjustments (viewer, -1, -1);
     }
 }
 
@@ -697,24 +710,19 @@ set_scale (RsttoImageViewer *viewer,
         {
             scale = default_zoom;
         }
-        else if (h_scale > 1 && v_scale > 1)
-        {
-            /* for small images fitting scale to 1:1 size */
-            scale = RSTTO_SCALE_REAL_SIZE;
-            auto_scale = RSTTO_SCALE_NONE; /* CRITICAL: Must be NONE to allow panning */
-        }
         else
         {
-            /* for large images exceeding window size, limit-to-view */
-            scale = RSTTO_SCALE_REAL_SIZE;
-            auto_scale = RSTTO_SCALE_NONE; /* CRITICAL: Must be NONE to allow panning */
+            /* Smart Zoom: start fitted to the window's width */
+            scale = RSTTO_SCALE_LIMIT_TO_VIEW;
         }
     }
 
     if (scale == RSTTO_SCALE_LIMIT_TO_VIEW)
     {
         auto_scale = RSTTO_SCALE_LIMIT_TO_VIEW;
-        scale = MIN (RSTTO_SCALE_REAL_SIZE, MIN (h_scale, v_scale));
+        /* fill the width, the height is scrolled; enlarge up to 300% so that
+         * tiny images such as icons do not become huge */
+        scale = MIN (3.0, h_scale);
     }
     else if (scale == RSTTO_SCALE_FIT_TO_VIEW)
     {
@@ -2493,5 +2501,32 @@ rstto_key_press_event (GtkWidget *widget,
         }
     }
 
-    return FALSE; /* Not a spacebar press, let GTK handle it normally */
+    /* Up / Down arrows scroll the image. If the whole height is already
+     * visible there is nothing to scroll, so they still switch pictures. */
+    if ((event->keyval == GDK_KEY_Up || event->keyval == GDK_KEY_Down
+         || event->keyval == GDK_KEY_KP_Up || event->keyval == GDK_KEY_KP_Down)
+        && !(event->state & gtk_accelerator_get_default_mod_mask ())
+        && viewer->priv->file != NULL
+        && gtk_adjustment_get_upper (viewer->priv->vadjustment)
+               > gtk_adjustment_get_page_size (viewer->priv->vadjustment))
+    {
+        gdouble v_val = gtk_adjustment_get_value (viewer->priv->vadjustment);
+        gdouble h_val = gtk_adjustment_get_value (viewer->priv->hadjustment);
+        gdouble step = 50.0; /* Same as one wheel step; hold the key to keep going */
+
+        if (event->keyval == GDK_KEY_Up || event->keyval == GDK_KEY_KP_Up)
+            v_val -= step;
+        else
+            v_val += step;
+
+        if (h_val == -1.0) h_val = -1.001;
+        if (v_val == -1.0) v_val = -1.001;
+
+        set_adjustments (viewer, h_val, v_val);
+        gdk_window_invalidate_rect (gtk_widget_get_window (GTK_WIDGET (viewer)), NULL, FALSE);
+
+        return TRUE;
+    }
+
+    return FALSE; /* Not one of our keys, let GTK handle it normally */
 }
