@@ -1,3 +1,50 @@
+# ristretto-scroll-mod
+
+A modded [ristretto](https://gitlab.xfce.org/apps/ristretto), the Xfce image viewer, made for
+reading tall pictures such as scanned pages and long screenshots: they open at the width of
+the window and you scroll down through them.
+
+### What is different
+
+- Pictures open filling the window width (small ones are enlarged up to 300%), and refit when the window is resized.
+- The mouse wheel, touchpad, Up/Down and Space scroll the picture.
+- Your place in the picture is kept when you resize the window or go fullscreen (F11).
+
+| Key | Action |
+|---|---|
+| Wheel / touchpad | scroll |
+| Up / Down | scroll a little (switch pictures if the whole height is already visible) |
+| Space / Shift + Space | scroll down / up half a page |
+| Left / Right, Page Up / Page Down | previous / next picture |
+| Ctrl + wheel | zoom |
+
+### Install (Ubuntu / Xubuntu)
+
+Made for Xubuntu 26.04.
+
+    git clone https://github.com/Otrona/ristretto-scroll-mod
+    cd ristretto-scroll-mod
+    bash install.sh
+
+The script installs the build tools, builds the latest version from this repository and installs
+it to `/usr/local`, so apt upgrades do not replace it. It also sets ristretto's default zoom to
+Smart Zoom. Run it again to update, or if the mod stops working after a big system upgrade.
+
+### Tips
+
+- Pictures still open at 100%: set the default zoom to **Smart Zoom** in the View menu.
+- Tall pictures look blurry: turn off **Limit rendering quality** in Preferences.
+
+### Remove the mod
+
+This goes back to the ristretto from your distribution:
+
+    sudo ninja uninstall -C ~/.cache/ristretto-scroll-mod/build
+
+----
+
+The rest of this file is the original ristretto README.
+
 [![License](https://img.shields.io/badge/License-GPL%20v2-blue.svg)](https://gitlab.xfce.org/apps/ristretto/-/blob/master/COPYING)
 
 # ristretto
